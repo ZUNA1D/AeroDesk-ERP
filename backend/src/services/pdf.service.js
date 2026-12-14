@@ -1,4 +1,8 @@
+import fs from 'fs';
+import path from 'path';
 import { Settings } from '../models/Settings.js';
+import { Agency } from '../models/Agency.js';
+import { env } from '../config/env.js';
 import { formatMoney } from '../utils/money.js';
 import { numberToWords } from '../utils/numberToWords.js';
 
@@ -12,13 +16,86 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+const EXT_TO_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
+
+function resolveLogoSrc(logoUrl) {
+  if (!logoUrl || typeof logoUrl !== 'string') return '';
+  const trimmed = logoUrl.trim();
+  if (!trimmed) return '';
+
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+
+  // Inline legacy /uploads/... files as data URIs so document.write() print windows always render them
+  if (trimmed.startsWith('/uploads/') && !trimmed.includes('..')) {
+    try {
+      const filename = path.basename(trimmed);
+      const filePath = path.resolve(env.UPLOAD_DIR, filename);
+      if (fs.existsSync(filePath)) {
+        const ext = path.extname(filename).toLowerCase();
+        const mime = EXT_TO_MIME[ext] || 'image/png';
+        const b64 = fs.readFileSync(filePath).toString('base64');
+        return `data:${mime};base64,${b64}`;
+      }
+    } catch (_) {
+      // Fallback below
+    }
+    return trimmed;
+  }
+
+  return '';
+}
+
+function buildBrandHeaderHtml(settings, { logoMaxHeight = 56, nameSize = 20 } = {}) {
+  const companyName = settings.companyName || 'AeroDesk';
+  const logoSrc = resolveLogoSrc(settings.logoUrl);
+
+  const logoImg = logoSrc
+    ? `<img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(companyName)} Logo" style="max-height: ${logoMaxHeight}px; max-width: 160px; object-fit: contain; display: block; flex-shrink: 0;" />`
+    : '';
+
+  return `
+    <div style="display: flex; align-items: center; gap: 12px;">
+      ${logoImg}
+      <div>
+        <div style="font-size: ${nameSize}px; font-weight: 800; color: #0f172a; letter-spacing: -0.4px; line-height: 1.2;">${escapeHtml(companyName)}</div>
+        ${settings.tagline ? `<div style="font-size: 12px; color: #64748b; margin-top: 3px;">${escapeHtml(settings.tagline)}</div>` : ''}
+      </div>
+    </div>
+  `;
+}
+
 async function getCompanySettings(agencyId = null) {
   let settings = null;
   if (agencyId) {
     settings = await Settings.findOne({ agency: agencyId });
-  }
-  if (!settings) {
-    settings = await Settings.findOne();
+    if (!settings) {
+      const agency = await Agency.findById(agencyId);
+      if (agency) {
+        return {
+          companyName: agency.name || 'AeroDesk',
+          tagline: 'Travel & Aviation Agency ERP',
+          address: agency.address || '',
+          phone: agency.phone || '',
+          email: agency.email || '',
+          website: '',
+          currency: 'BDT',
+          logoUrl: ''
+        };
+      }
+    }
   }
   if (!settings) {
     settings = {
@@ -27,6 +104,7 @@ async function getCompanySettings(agencyId = null) {
       address: 'Dhaka, Bangladesh',
       phone: '+880 1700-000000',
       email: 'admin@aerodesk.com',
+      website: '',
       currency: 'BDT',
       logoUrl: ''
     };
@@ -42,11 +120,8 @@ export async function renderMoneyReceiptHtml(receipt, client, agencyId = null) {
   const amount = Number(receipt.amount ?? receipt.totalSell ?? 0);
   const words = numberToWords(amount);
   const formattedAmount = formatMoney(amount);
-
-
-  const logoMarkup = settings.logoUrl
-    ? `<img src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="max-height: 60px; max-width: 180px; object-fit: contain;" />`
-    : `<div style="font-size: 24px; font-weight: 800; color: #0f172a; letter-spacing: -0.5px;">${escapeHtml(settings.companyName.toUpperCase())}</div>`;
+  const currency = settings.currency || 'BDT';
+  const brandHeaderHtml = buildBrandHeaderHtml(settings, { logoMaxHeight: 60, nameSize: 22 });
 
   return `
 <!DOCTYPE html>
@@ -176,14 +251,14 @@ export async function renderMoneyReceiptHtml(receipt, client, agencyId = null) {
     <table class="header-table">
       <tr>
         <td style="vertical-align: middle;">
-          ${logoMarkup}
-          <div style="font-size: 12px; color: #64748b; margin-top: 4px;">${escapeHtml(settings.tagline || '')}</div>
+          ${brandHeaderHtml}
         </td>
         <td class="company-details" style="vertical-align: middle;">
-          <div><strong>${escapeHtml(settings.companyName)}</strong></div>
-          <div>${escapeHtml(settings.address || '')}</div>
-          <div>Phone: ${escapeHtml(settings.phone || '')}</div>
-          <div>Email: ${escapeHtml(settings.email || '')}</div>
+          <div><strong>${escapeHtml(settings.companyName || 'AeroDesk')}</strong></div>
+          ${settings.address ? `<div>${escapeHtml(settings.address)}</div>` : ''}
+          ${settings.phone ? `<div>Phone: ${escapeHtml(settings.phone)}</div>` : ''}
+          ${settings.email ? `<div>Email: ${escapeHtml(settings.email)}</div>` : ''}
+          ${settings.website ? `<div>${escapeHtml(settings.website)}</div>` : ''}
         </td>
       </tr>
     </table>
@@ -218,7 +293,7 @@ export async function renderMoneyReceiptHtml(receipt, client, agencyId = null) {
     <div class="amount-box">
       <div style="display: flex; justify-content: space-between; align-items: center;">
         <span style="font-size: 13px; font-weight: 700; color: #64748b; text-transform: uppercase;">Amount Received:</span>
-        <span class="amount-num">${escapeHtml(settings.currency)} ${formattedAmount}</span>
+        <span class="amount-num">${escapeHtml(currency)} ${formattedAmount}</span>
       </div>
       <div class="amount-in-words">
         <strong>In Words:</strong> ${escapeHtml(words)}
@@ -254,12 +329,15 @@ export async function renderMoneyReceiptHtml(receipt, client, agencyId = null) {
 /**
  * Generate Client / Supplier Statement HTML
  */
-export async function renderStatementHtml({ title, partyName, partyDetails, period, openingBalance, closingBalance, rows, currency = 'BDT' }) {
-  const settings = await getCompanySettings();
-
-  const logoMarkup = settings.logoUrl
-    ? `<img src="${escapeHtml(settings.logoUrl)}" alt="Logo" style="max-height: 50px; object-fit: contain;" />`
-    : `<div style="font-size: 20px; font-weight: 800; color: #0f172a;">${escapeHtml(settings.companyName.toUpperCase())}</div>`;
+export async function renderStatementHtml({ title, partyName, partyDetails, period, openingBalance, closingBalance, rows, currency = null, agencyId = null }) {
+  const settings = await getCompanySettings(agencyId);
+  const effectiveCurrency = currency || settings.currency || 'BDT';
+  const brandHeaderHtml = buildBrandHeaderHtml(settings, { logoMaxHeight: 52, nameSize: 20 });
+  const contactLine = [
+    settings.address,
+    settings.phone ? `Phone: ${settings.phone}` : '',
+    settings.email ? `Email: ${settings.email}` : ''
+  ].filter(Boolean).join(' | ');
 
   const rowsMarkup = rows.map(r => `
     <tr style="border-bottom: 1px solid #e2e8f0;">
@@ -268,7 +346,7 @@ export async function renderStatementHtml({ title, partyName, partyDetails, peri
       <td style="padding: 8px 10px; font-size: 12px;">${escapeHtml(r.description || r.type)}</td>
       <td style="padding: 8px 10px; font-size: 12px; text-align: right; color: #0f172a;">${r.debit || r.cost ? formatMoney(r.debit || r.cost) : '-'}</td>
       <td style="padding: 8px 10px; font-size: 12px; text-align: right; color: #16a34a;">${r.credit || r.depositOrPayment ? formatMoney(r.credit || r.depositOrPayment) : '-'}</td>
-      <td style="padding: 8px 10px; font-size: 12px; text-align: right; font-weight: 700;">${formatMoney(r.balance)}</td>
+      <td style="padding: 8px 10px; font-size: 12px; text-align: right; font-weight: 700;">${formatMoney(r.balance ?? r.due ?? 0)}</td>
     </tr>
   `).join('');
 
@@ -322,11 +400,11 @@ export async function renderStatementHtml({ title, partyName, partyDetails, peri
   <div class="report-card">
     <table style="width: 100%; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
       <tr>
-        <td>
-          ${logoMarkup}
-          <div style="font-size: 12px; color: #64748b;">${escapeHtml(settings.address || '')} | Phone: ${escapeHtml(settings.phone || '')}</div>
+        <td style="vertical-align: middle;">
+          ${brandHeaderHtml}
+          ${contactLine ? `<div style="font-size: 12px; color: #64748b; margin-top: 6px;">${escapeHtml(contactLine)}</div>` : ''}
         </td>
-        <td style="text-align: right;">
+        <td style="text-align: right; vertical-align: middle;">
           <h2 style="margin: 0; font-size: 18px; text-transform: uppercase;">${escapeHtml(title)}</h2>
           <div style="font-size: 12px; color: #64748b;">Period: ${escapeHtml(period?.from || 'All time')} to ${escapeHtml(period?.to || 'Present')}</div>
         </td>
@@ -340,9 +418,9 @@ export async function renderStatementHtml({ title, partyName, partyDetails, peri
           <span style="color: #64748b;">${escapeHtml(partyDetails || '')}</span>
         </td>
         <td style="text-align: right;">
-          <div>Opening Balance: <strong>${escapeHtml(currency)} ${formatMoney(openingBalance)}</strong></div>
+          <div>Opening Balance: <strong>${escapeHtml(effectiveCurrency)} ${formatMoney(openingBalance)}</strong></div>
           <div style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 4px;">
-            Closing Balance: ${escapeHtml(currency)} ${formatMoney(closingBalance)}
+            Closing Balance: ${escapeHtml(effectiveCurrency)} ${formatMoney(closingBalance)}
           </div>
         </td>
       </tr>
@@ -354,9 +432,9 @@ export async function renderStatementHtml({ title, partyName, partyDetails, peri
           <th>Date</th>
           <th>Ref</th>
           <th>Description</th>
-          <th style="text-align: right;">Debit (${currency})</th>
-          <th style="text-align: right;">Credit (${currency})</th>
-          <th style="text-align: right;">Balance (${currency})</th>
+          <th style="text-align: right;">Debit (${escapeHtml(effectiveCurrency)})</th>
+          <th style="text-align: right;">Credit (${escapeHtml(effectiveCurrency)})</th>
+          <th style="text-align: right;">Balance (${escapeHtml(effectiveCurrency)})</th>
         </tr>
       </thead>
       <tbody>

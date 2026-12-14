@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { settingsApi } from '../api/settings.api.js';
 import { getAssetUrl } from '../api/client.js';
@@ -12,39 +12,63 @@ import {
   Settings as SettingsIcon,
   Building,
   Upload,
+  Trash2,
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
   ShieldAlert
 } from 'lucide-react';
 
+const MAX_LOGO_SIZE_BYTES = 2 * 1024 * 1024;
+const ALLOWED_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
 export function SettingsPage() {
   const { user, refreshSettings } = useAuth();
   const queryClient = useQueryClient();
+  const fileInputRef = useRef(null);
   const isAdmin = user?.role === 'ADMIN';
 
   const [form, setForm] = useState({ companyName: '', tagline: '', address: '', phone: '', email: '', website: '', currency: 'BDT' });
   const [logoFile, setLogoFile] = useState(null);
+  const [removeLogo, setRemoveLogo] = useState(false);
   const [logoPreview, setLogoPreview] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [recalcResult, setRecalcResult] = useState(null);
 
-  const { data: settingsData, isLoading } = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get });
+  const { data: settingsData } = useQuery({ queryKey: ['settings'], queryFn: settingsApi.get });
 
   useEffect(() => {
     if (settingsData?.settings) {
       const s = settingsData.settings;
-      setForm({ companyName: s.companyName || '', tagline: s.tagline || '', address: s.address || '', phone: s.phone || '', email: s.email || '', website: s.website || '', currency: s.currency || 'BDT' });
-      if (s.logoUrl) setLogoPreview(getAssetUrl(s.logoUrl));
+      setForm({
+        companyName: s.companyName || '',
+        tagline: s.tagline || '',
+        address: s.address || '',
+        phone: s.phone || '',
+        email: s.email || '',
+        website: s.website || '',
+        currency: s.currency || 'BDT'
+      });
+      setLogoPreview(s.logoUrl ? getAssetUrl(s.logoUrl) : '');
+      setLogoFile(null);
+      setRemoveLogo(false);
     }
   }, [settingsData]);
 
   const updateSettingsMutation = useMutation({
     mutationFn: (formData) => settingsApi.update(formData),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data?.settings) {
+        queryClient.setQueryData(['settings'], { settings: data.settings });
+        refreshSettings(data.settings);
+      } else {
+        refreshSettings();
+      }
       queryClient.invalidateQueries({ queryKey: ['settings'] });
-      refreshSettings();
+      setLogoFile(null);
+      setRemoveLogo(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       setSuccessMessage('Agency settings & branding updated successfully.');
       setErrorMessage('');
       setTimeout(() => setSuccessMessage(''), 4000);
@@ -63,8 +87,29 @@ export function SettingsPage() {
   });
 
   const handleLogoChange = (e) => {
-    const file = e.target.files[0];
-    if (file) { setLogoFile(file); setLogoPreview(URL.createObjectURL(file)); }
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!ALLOWED_LOGO_TYPES.includes(file.type)) {
+      setErrorMessage('Invalid file type. Please upload a PNG, JPG, or WEBP image.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_LOGO_SIZE_BYTES) {
+      setErrorMessage('Logo image must be 2MB or smaller.');
+      e.target.value = '';
+      return;
+    }
+    setErrorMessage('');
+    setRemoveLogo(false);
+    setLogoFile(file);
+    setLogoPreview(URL.createObjectURL(file));
+  };
+
+  const handleRemoveLogo = () => {
+    setLogoFile(null);
+    setLogoPreview('');
+    setRemoveLogo(true);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleSaveSettings = (e) => {
@@ -72,7 +117,11 @@ export function SettingsPage() {
     if (!isAdmin) { setErrorMessage('Only administrators can modify agency branding.'); return; }
     const formData = new FormData();
     Object.keys(form).forEach(key => formData.append(key, form[key]));
-    if (logoFile) formData.append('logo', logoFile);
+    if (logoFile) {
+      formData.append('logo', logoFile);
+    } else if (removeLogo) {
+      formData.append('removeLogo', 'true');
+    }
     updateSettingsMutation.mutate(formData);
   };
 
@@ -116,11 +165,31 @@ export function SettingsPage() {
                   )}
                 </div>
                 <div>
-                  <input type="file" id="logo-upload" accept="image/*" onChange={handleLogoChange} className="hidden" disabled={!isAdmin} />
-                  <label htmlFor="logo-upload" className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors hover:bg-[var(--surface-secondary)] ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`} style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
-                    <Upload className="w-3.5 h-3.5" /> Upload New Logo
-                  </label>
-                  <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>PNG, JPG, or SVG with transparent background recommended.</p>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    id="logo-upload"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleLogoChange}
+                    className="hidden"
+                    disabled={!isAdmin}
+                  />
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="logo-upload" className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors hover:bg-[var(--surface-secondary)] ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`} style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                      <Upload className="w-3.5 h-3.5" /> Upload New Logo
+                    </label>
+                    {isAdmin && logoPreview && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveLogo}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors hover:bg-[var(--danger-muted)]"
+                        style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Remove
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>PNG, JPG, or WEBP recommended (max 2MB).</p>
                 </div>
               </div>
             </div>
@@ -130,7 +199,10 @@ export function SettingsPage() {
               <InputField label="Tagline / Subtitle" disabled={!isAdmin} value={form.tagline} onChange={(e) => setForm(prev => ({ ...prev, tagline: e.target.value }))} />
             </div>
 
-            <InputField label="Office Address" disabled={!isAdmin} value={form.address} onChange={(e) => setForm(prev => ({ ...prev, address: e.target.value }))} />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <InputField label="Office Address" disabled={!isAdmin} value={form.address} onChange={(e) => setForm(prev => ({ ...prev, address: e.target.value }))} />
+              <InputField label="Website" placeholder="https://example.com" disabled={!isAdmin} value={form.website} onChange={(e) => setForm(prev => ({ ...prev, website: e.target.value }))} />
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <InputField label="Primary Phone" disabled={!isAdmin} value={form.phone} onChange={(e) => setForm(prev => ({ ...prev, phone: e.target.value }))} />

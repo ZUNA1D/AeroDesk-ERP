@@ -10,10 +10,15 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [setupRequired, setSetupRequired] = useState(false);
 
-  const fetchSettings = async () => {
+  const fetchSettings = async (nextSettings = null) => {
+    if (nextSettings) {
+      setSettings(nextSettings);
+      return nextSettings;
+    }
     try {
       const data = await settingsApi.get();
       setSettings(data.settings);
+      return data.settings;
     } catch (_) {}
   };
 
@@ -73,6 +78,8 @@ export function AuthProvider({ children }) {
       await authApi.logout();
     } finally {
       setUser(null);
+      setSettings(null);
+      fetchSettings();
     }
   };
 

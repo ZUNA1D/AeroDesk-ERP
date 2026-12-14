@@ -47,8 +47,39 @@ function fileFilter(req, file, cb) {
   cb(null, true);
 }
 
+const ALLOWED_LOGO_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp'
+]);
+
+const ALLOWED_LOGO_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp'
+]);
+
+function logoFileFilter(req, file, cb) {
+  const ext = path.extname(file.originalname).toLowerCase();
+  if (!ALLOWED_LOGO_EXTENSIONS.has(ext) || !ALLOWED_LOGO_MIME_TYPES.has(file.mimetype)) {
+    const err = new Error('Invalid logo file type. Only PNG, JPG, and WEBP images are permitted.');
+    err.statusCode = 400;
+    return cb(err, false);
+  }
+  cb(null, true);
+}
+
 export const upload = multer({
   storage,
   fileFilter,
   limits: { fileSize: 10 * 1024 * 1024 } // 10MB limit
+});
+
+// Store agency logos in memory so they persist in MongoDB as base64 Data URIs
+// across serverless deployments, restarts, and printable document windows.
+export const uploadLogo = multer({
+  storage: multer.memoryStorage(),
+  fileFilter: logoFileFilter,
+  limits: { fileSize: 2 * 1024 * 1024 } // 2MB limit
 });
